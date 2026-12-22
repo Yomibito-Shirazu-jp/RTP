@@ -1,0 +1,552 @@
+{
+  "entities": {
+    "AuditRun": {
+      "title": "AuditRun",
+      "description": "Metadata and verification completeness summary for a 10-chain OP Stack cross-chain boundary & EIP-7702 audit run.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "l1Block": {
+          "type": "integer"
+        },
+        "l1BlockHex": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 32,
+          "pattern": "^0x[0-9a-fA-F]+$"
+        },
+        "durationMs": {
+          "type": "integer"
+        },
+        "subjectAddress": {
+          "type": "string",
+          "minLength": 42,
+          "maxLength": 42,
+          "pattern": "^0x[0-9a-fA-F]{40}$"
+        },
+        "subjectAliasedOnL2": {
+          "type": "string",
+          "minLength": 42,
+          "maxLength": 42,
+          "pattern": "^0x[0-9a-fA-F]{40}$"
+        },
+        "subjectUncompressedPublicKey": {
+          "type": "string",
+          "maxLength": 132
+        },
+        "subjectCompressedPublicKey": {
+          "type": "string",
+          "maxLength": 68
+        },
+        "subjectL1AccountKind": {
+          "type": "string",
+          "enum": ["EOA_EMPTY", "EIP7702_DELEGATED_EOA", "SMART_CONTRACT", "UNKNOWN"]
+        },
+        "subjectL1CodeSizeBytes": {
+          "type": "integer"
+        },
+        "chainsCount": {
+          "type": "integer"
+        },
+        "totalRows": {
+          "type": "integer"
+        },
+        "verifiedRows": {
+          "type": "integer"
+        },
+        "blockedRows": {
+          "type": "integer"
+        },
+        "gapRows": {
+          "type": "integer"
+        },
+        "unexpectedPassRows": {
+          "type": "integer"
+        },
+        "rpcErrorRows": {
+          "type": "integer"
+        },
+        "completenessPct": {
+          "type": "number"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["complete", "partial"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "label",
+        "l1Block",
+        "l1BlockHex",
+        "durationMs",
+        "subjectAddress",
+        "subjectAliasedOnL2",
+        "subjectUncompressedPublicKey",
+        "subjectCompressedPublicKey",
+        "subjectL1AccountKind",
+        "subjectL1CodeSizeBytes",
+        "chainsCount",
+        "totalRows",
+        "verifiedRows",
+        "blockedRows",
+        "gapRows",
+        "unexpectedPassRows",
+        "rpcErrorRows",
+        "completenessPct",
+        "status",
+        "createdAt"
+      ]
+    },
+    "ChainAuditSnapshot": {
+      "title": "ChainAuditSnapshot",
+      "description": "Per-chain full evidence snapshot and all 28 matrix rows belonging to an AuditRun.",
+      "type": "object",
+      "properties": {
+        "runId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "bridgeId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "chainId": {
+          "type": "integer"
+        },
+        "chainName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "generationTag": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "portalGuardModel": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "l2Block": {
+          "type": "integer"
+        },
+        "l2Checked": {
+          "type": "boolean"
+        },
+        "rpcErrorCount": {
+          "type": "integer"
+        },
+        "chainData": {
+          "type": "object"
+        },
+        "matrixRows": {
+          "type": "array"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "runId",
+        "ownerId",
+        "bridgeId",
+        "chainId",
+        "chainName",
+        "generationTag",
+        "portalGuardModel",
+        "l2Block",
+        "l2Checked",
+        "rpcErrorCount",
+        "chainData",
+        "matrixRows",
+        "createdAt"
+      ]
+    },
+    "ForensicCheck": {
+      "title": "ForensicCheck",
+      "description": "Single read-only on-chain TxHash receipt or EIP-7702 EXTCODESIZE forensic check record.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "checkKind": {
+          "type": "string",
+          "enum": ["TX_RECEIPT", "ADDRESS_7702"]
+        },
+        "bridgeId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "chainName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "network": {
+          "type": "string",
+          "enum": ["L1", "L2"]
+        },
+        "targetInput": {
+          "type": "string",
+          "minLength": 42,
+          "maxLength": 66,
+          "pattern": "^0x[0-9a-fA-F]{40,64}$"
+        },
+        "summary": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1000
+        },
+        "details": {
+          "type": "object"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "checkKind",
+        "bridgeId",
+        "chainName",
+        "network",
+        "targetInput",
+        "summary",
+        "details",
+        "createdAt"
+      ]
+    },
+    "AddressDirectory": {
+      "title": "AddressDirectory",
+      "description": "Snapshot header for a full multi-chain OP Stack contract address directory saved at a pinned L1 block.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "l1Block": {
+          "type": "integer"
+        },
+        "l1BlockHex": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 32,
+          "pattern": "^0x[0-9a-fA-F]+$"
+        },
+        "chainCount": {
+          "type": "integer"
+        },
+        "addressCount": {
+          "type": "integer"
+        },
+        "fetchedAtIso": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "l1Block",
+        "l1BlockHex",
+        "chainCount",
+        "addressCount",
+        "fetchedAtIso",
+        "createdAt"
+      ]
+    },
+    "AddressDirectoryEntry": {
+      "title": "AddressDirectoryEntry",
+      "description": "Single resolved on-chain address row keyed by <CHAIN_ID>_<ROLE> inside an AddressDirectory snapshot.",
+      "type": "object",
+      "properties": {
+        "dirId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "varKey": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 128,
+          "pattern": "^[0-9]+_[A-Z0-9_]+$"
+        },
+        "chainId": {
+          "type": "integer"
+        },
+        "chainName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "layer": {
+          "type": "string",
+          "enum": ["L1", "L2", "L1->L2", "TOKEN_L1", "TOKEN_L2"]
+        },
+        "role": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 110,
+          "pattern": "^[A-Z0-9_]+$"
+        },
+        "address": {
+          "type": "string",
+          "minLength": 42,
+          "maxLength": 42,
+          "pattern": "^0x[0-9a-fA-F]{40}$"
+        },
+        "explorerUrl": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 256,
+          "pattern": "^https://.*$"
+        },
+        "l1Block": {
+          "type": "integer"
+        },
+        "sortOrder": {
+          "type": "integer"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "dirId",
+        "ownerId",
+        "varKey",
+        "chainId",
+        "chainName",
+        "layer",
+        "role",
+        "address",
+        "explorerUrl",
+        "l1Block",
+        "sortOrder",
+        "createdAt"
+      ]
+    },
+    "FuzzRun": {
+      "title": "FuzzRun",
+      "description": "Persisted checkpoint, progress counters, and top survivors for a Fraxtal (#252) live anti-canonical fuzzer session, auto-saved on stop/pause/completion.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "chainId": {
+          "type": "integer"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["running", "paused", "stopped", "completed", "error"]
+        },
+        "stopReason": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "engine": {
+          "type": "string",
+          "enum": ["hybrid", "multicall3", "direct"]
+        },
+        "seed": {
+          "type": "integer"
+        },
+        "rngState": {
+          "type": "integer"
+        },
+        "trialSeq": {
+          "type": "integer"
+        },
+        "trialsRequested": {
+          "type": "integer"
+        },
+        "trialsExecuted": {
+          "type": "integer"
+        },
+        "excludedCanonical": {
+          "type": "integer"
+        },
+        "excludedHistorical": {
+          "type": "integer"
+        },
+        "revertedCount": {
+          "type": "integer"
+        },
+        "rpcErrorCount": {
+          "type": "integer"
+        },
+        "nonRevertTotal": {
+          "type": "integer"
+        },
+        "simEventObservedCount": {
+          "type": "integer"
+        },
+        "uniqueSimEventCount": {
+          "type": "integer"
+        },
+        "confirmedVulnerabilityCount": {
+          "type": "integer"
+        },
+        "unknownVulnerabilityCount": {
+          "type": "integer"
+        },
+        "evmPanicCount": {
+          "type": "integer"
+        },
+        "fallbackCatchallCount": {
+          "type": "integer"
+        },
+        "recoveryCount": {
+          "type": "integer"
+        },
+        "elapsedMs": {
+          "type": "integer"
+        },
+        "currentMc3Pack": {
+          "type": "integer"
+        },
+        "l1BlockTag": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32,
+          "pattern": "^(latest|0x[0-9a-fA-F]+)$"
+        },
+        "uniqueSimEventKeys": {
+          "type": "array"
+        },
+        "highSignalSurvivors": {
+          "type": "array"
+        },
+        "panicSurvivors": {
+          "type": "array"
+        },
+        "topRevertReasons": {
+          "type": "array"
+        },
+        "historicalStats": {
+          "type": "object"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "chainId",
+        "status",
+        "stopReason",
+        "engine",
+        "seed",
+        "rngState",
+        "trialSeq",
+        "trialsRequested",
+        "trialsExecuted",
+        "excludedCanonical",
+        "excludedHistorical",
+        "revertedCount",
+        "rpcErrorCount",
+        "nonRevertTotal",
+        "simEventObservedCount",
+        "uniqueSimEventCount",
+        "confirmedVulnerabilityCount",
+        "unknownVulnerabilityCount",
+        "evmPanicCount",
+        "fallbackCatchallCount",
+        "recoveryCount",
+        "elapsedMs",
+        "currentMc3Pack",
+        "l1BlockTag",
+        "uniqueSimEventKeys",
+        "highSignalSurvivors",
+        "panicSurvivors",
+        "topRevertReasons",
+        "historicalStats",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/auditRuns/{runId}": {
+      "schema": { "$ref": "#/entities/AuditRun" },
+      "description": "User-owned 10-chain boundary & EIP-7702 audit run summaries."
+    },
+    "/auditRuns/{runId}/chainResults/{chainKey}": {
+      "schema": { "$ref": "#/entities/ChainAuditSnapshot" },
+      "description": "Per-chain full evidence and 28 matrix rows for a parent AuditRun."
+    },
+    "/forensicChecks/{checkId}": {
+      "schema": { "$ref": "#/entities/ForensicCheck" },
+      "description": "User-owned single TxHash receipt and EIP-7702 EXTCODESIZE forensic checks."
+    },
+    "/addressDirectories/{dirId}": {
+      "schema": { "$ref": "#/entities/AddressDirectory" },
+      "description": "User-owned snapshots of the all-chains OP Stack contract address directory."
+    },
+    "/addressDirectories/{dirId}/entries/{varKey}": {
+      "schema": { "$ref": "#/entities/AddressDirectoryEntry" },
+      "description": "Individual on-chain address rows keyed by <CHAIN_ID>_<ROLE> belonging to an AddressDirectory snapshot."
+    },
+    "/fuzzRuns/{runId}": {
+      "schema": { "$ref": "#/entities/FuzzRun" },
+      "description": "User-owned Fraxtal live anti-canonical fuzzer run checkpoints and detected survivors, saved automatically on stop/pause/completion."
+    }
+  }
+}

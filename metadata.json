@@ -1,0 +1,6 @@
+{
+  "name": "OP Stack L1SB Pair & Gate Inspector",
+  "description": "OP Stack L1StandardBridgeの全ペアトークン列挙、デポジット残高・実残高・L2供給量照合、およびブリッジ・ペア単位のゲート判定を行いJSON出力するオンチェーン検査ツール。",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

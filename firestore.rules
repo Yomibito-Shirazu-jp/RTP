@@ -1,0 +1,597 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Pillar 0: Global Default-Deny Safety Net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Pillar 3 & Global Hardened Primitives
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+    function incoming() {
+      return request.resource.data;
+    }
+    function existing() {
+      return resource.data;
+    }
+    function isSignedIn() {
+      return request.auth != null;
+    }
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+    function isEthAddress(val) {
+      return val is string && val.size() == 42 && val.matches('^0x[0-9a-fA-F]{40}$');
+    }
+    function isHexString(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen && val.matches('^0x[0-9a-fA-F]+$');
+    }
+    function isOptionalHexOrEmpty(val, maxLen) {
+      return val is string && val.size() <= maxLen && (val.size() == 0 || val.matches('^0x[0-9a-fA-F]+$'));
+    }
+
+    // Pillar 2: Validation Blueprint — AuditRun
+    function isValidAuditRun(data) {
+      return data.keys().hasAll([
+        'ownerId',
+        'label',
+        'l1Block',
+        'l1BlockHex',
+        'durationMs',
+        'subjectAddress',
+        'subjectAliasedOnL2',
+        'subjectUncompressedPublicKey',
+        'subjectCompressedPublicKey',
+        'subjectL1AccountKind',
+        'subjectL1CodeSizeBytes',
+        'chainsCount',
+        'totalRows',
+        'verifiedRows',
+        'blockedRows',
+        'gapRows',
+        'unexpectedPassRows',
+        'rpcErrorRows',
+        'completenessPct',
+        'status',
+        'createdAt'
+      ])
+      && data.keys().hasOnly([
+        'ownerId',
+        'label',
+        'l1Block',
+        'l1BlockHex',
+        'durationMs',
+        'subjectAddress',
+        'subjectAliasedOnL2',
+        'subjectUncompressedPublicKey',
+        'subjectCompressedPublicKey',
+        'subjectL1AccountKind',
+        'subjectL1CodeSizeBytes',
+        'chainsCount',
+        'totalRows',
+        'verifiedRows',
+        'blockedRows',
+        'gapRows',
+        'unexpectedPassRows',
+        'rpcErrorRows',
+        'completenessPct',
+        'status',
+        'createdAt'
+      ])
+      && isValidId(data.ownerId)
+      && data.ownerId == request.auth.uid
+      && data.label is string && data.label.size() >= 1 && data.label.size() <= 160
+      && data.l1Block is int && data.l1Block >= 0
+      && isHexString(data.l1BlockHex, 3, 32)
+      && data.durationMs is int && data.durationMs >= 0
+      && isEthAddress(data.subjectAddress)
+      && isEthAddress(data.subjectAliasedOnL2)
+      && isOptionalHexOrEmpty(data.subjectUncompressedPublicKey, 132)
+      && isOptionalHexOrEmpty(data.subjectCompressedPublicKey, 68)
+      && data.subjectL1AccountKind is string
+      && data.subjectL1AccountKind in ['EOA_EMPTY', 'EIP7702_DELEGATED_EOA', 'SMART_CONTRACT', 'UNKNOWN']
+      && data.subjectL1CodeSizeBytes is int && data.subjectL1CodeSizeBytes >= -1
+      && data.chainsCount is int && data.chainsCount >= 1 && data.chainsCount <= 32
+      && data.totalRows is int && data.totalRows >= 1 && data.totalRows <= 500
+      && data.verifiedRows is int && data.verifiedRows >= 0 && data.verifiedRows <= 500
+      && data.blockedRows is int && data.blockedRows >= 0 && data.blockedRows <= 500
+      && data.gapRows is int && data.gapRows >= 0 && data.gapRows <= 500
+      && data.unexpectedPassRows is int && data.unexpectedPassRows >= 0 && data.unexpectedPassRows <= 500
+      && data.rpcErrorRows is int && data.rpcErrorRows >= 0 && data.rpcErrorRows <= 500
+      && data.completenessPct is number && data.completenessPct >= 0 && data.completenessPct <= 100
+      && data.status is string && data.status in ['complete', 'partial']
+      && data.createdAt is timestamp;
+    }
+
+    // Pillar 2 & 5: Validation Blueprint — ChainAuditSnapshot
+    function isValidChainSnapshot(data, runId) {
+      return data.keys().hasAll([
+        'runId',
+        'ownerId',
+        'bridgeId',
+        'chainId',
+        'chainName',
+        'generationTag',
+        'portalGuardModel',
+        'l2Block',
+        'l2Checked',
+        'rpcErrorCount',
+        'chainData',
+        'matrixRows',
+        'createdAt'
+      ])
+      && data.keys().hasOnly([
+        'runId',
+        'ownerId',
+        'bridgeId',
+        'chainId',
+        'chainName',
+        'generationTag',
+        'portalGuardModel',
+        'l2Block',
+        'l2Checked',
+        'rpcErrorCount',
+        'chainData',
+        'matrixRows',
+        'createdAt'
+      ])
+      && isValidId(data.runId)
+      && data.runId == runId
+      && isValidId(data.ownerId)
+      && data.ownerId == request.auth.uid
+      && isValidId(data.bridgeId) && data.bridgeId.size() <= 64
+      && data.chainId is int && data.chainId > 0
+      && data.chainName is string && data.chainName.size() >= 1 && data.chainName.size() <= 80
+      && data.generationTag is string && data.generationTag.size() >= 1 && data.generationTag.size() <= 120
+      && data.portalGuardModel is string && data.portalGuardModel.size() >= 1 && data.portalGuardModel.size() <= 64
+      && data.l2Block is int && data.l2Block >= -1
+      && data.l2Checked is bool
+      && data.rpcErrorCount is int && data.rpcErrorCount >= 0 && data.rpcErrorCount <= 40
+      && data.chainData is map
+      && data.matrixRows is list
+      && data.matrixRows.size() >= 1
+      && data.matrixRows.size() <= 40
+      && data.matrixRows[0] is map
+      && data.createdAt is timestamp;
+    }
+
+    // Pillar 2: Validation Blueprint — ForensicCheck
+    function isValidForensicCheck(data) {
+      return data.keys().hasAll([
+        'ownerId',
+        'checkKind',
+        'bridgeId',
+        'chainName',
+        'network',
+        'targetInput',
+        'summary',
+        'details',
+        'createdAt'
+      ])
+      && data.keys().hasOnly([
+        'ownerId',
+        'checkKind',
+        'bridgeId',
+        'chainName',
+        'network',
+        'targetInput',
+        'summary',
+        'details',
+        'createdAt'
+      ])
+      && isValidId(data.ownerId)
+      && data.ownerId == request.auth.uid
+      && data.checkKind is string && data.checkKind in ['TX_RECEIPT', 'ADDRESS_7702']
+      && isValidId(data.bridgeId) && data.bridgeId.size() <= 64
+      && data.chainName is string && data.chainName.size() >= 1 && data.chainName.size() <= 80
+      && data.network is string && data.network in ['L1', 'L2']
+      && isHexString(data.targetInput, 42, 66)
+      && data.summary is string && data.summary.size() >= 1 && data.summary.size() <= 1000
+      && data.details is map
+      && data.createdAt is timestamp;
+    }
+
+    // Collection 1: /auditRuns/{runId}
+    match /auditRuns/{runId} {
+      allow get: if isSignedIn()
+        && isValidId(runId)
+        && existing().ownerId == request.auth.uid;
+
+      allow list: if isSignedIn()
+        && existing().ownerId == request.auth.uid;
+
+      allow create: if isVerifiedUser()
+        && isValidId(runId)
+        && isValidAuditRun(incoming())
+        && incoming().createdAt == request.time;
+
+      allow update: if isVerifiedUser()
+        && isValidId(runId)
+        && isValidAuditRun(incoming())
+        && existing().ownerId == request.auth.uid
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().l1Block == existing().l1Block
+        && incoming().diff(existing()).affectedKeys().hasOnly(['label']);
+
+      allow delete: if isVerifiedUser()
+        && isValidId(runId)
+        && existing().ownerId == request.auth.uid;
+
+      // Collection 2 (Subcollection): /auditRuns/{runId}/chainResults/{chainKey}
+      match /chainResults/{chainKey} {
+        allow get: if isSignedIn()
+          && isValidId(runId)
+          && isValidId(chainKey)
+          && existing().ownerId == request.auth.uid
+          && get(/databases/$(database)/documents/auditRuns/$(runId)).data.ownerId == request.auth.uid;
+
+        allow list: if isSignedIn()
+          && isValidId(runId)
+          && existing().ownerId == request.auth.uid
+          && get(/databases/$(database)/documents/auditRuns/$(runId)).data.ownerId == request.auth.uid;
+
+        allow create: if isVerifiedUser()
+          && isValidId(runId)
+          && isValidId(chainKey)
+          && isValidChainSnapshot(incoming(), runId)
+          && incoming().createdAt == request.time
+          && existsAfter(/databases/$(database)/documents/auditRuns/$(runId))
+          && getAfter(/databases/$(database)/documents/auditRuns/$(runId)).data.ownerId == request.auth.uid;
+
+        allow update: if false;
+
+        allow delete: if isVerifiedUser()
+          && isValidId(runId)
+          && isValidId(chainKey)
+          && existing().ownerId == request.auth.uid
+          && (
+            !exists(/databases/$(database)/documents/auditRuns/$(runId))
+            || get(/databases/$(database)/documents/auditRuns/$(runId)).data.ownerId == request.auth.uid
+          );
+      }
+    }
+
+    // Collection 3: /forensicChecks/{checkId}
+    match /forensicChecks/{checkId} {
+      allow get: if isSignedIn()
+        && isValidId(checkId)
+        && existing().ownerId == request.auth.uid;
+
+      allow list: if isSignedIn()
+        && existing().ownerId == request.auth.uid;
+
+      allow create: if isVerifiedUser()
+        && isValidId(checkId)
+        && isValidForensicCheck(incoming())
+        && incoming().createdAt == request.time;
+
+      allow update: if false;
+
+      allow delete: if isVerifiedUser()
+        && isValidId(checkId)
+        && existing().ownerId == request.auth.uid;
+    }
+
+    // Pillar 2: Validation Blueprint — AddressDirectory & AddressDirectoryEntry
+    function isValidVarKey(val) {
+      return val is string && val.size() >= 3 && val.size() <= 128 && val.matches('^[0-9]+_[A-Z0-9_]+$');
+    }
+
+    function isValidRoleKey(val) {
+      return val is string && val.size() >= 1 && val.size() <= 110 && val.matches('^[A-Z0-9_]+$');
+    }
+
+    function isValidHttpsUrl(val) {
+      return val is string && val.size() >= 10 && val.size() <= 256 && val.matches('^https://.*$');
+    }
+
+    function isValidAddressDirectory(data) {
+      return data.keys().hasAll([
+        'ownerId',
+        'l1Block',
+        'l1BlockHex',
+        'chainCount',
+        'addressCount',
+        'fetchedAtIso',
+        'createdAt'
+      ])
+      && data.keys().hasOnly([
+        'ownerId',
+        'l1Block',
+        'l1BlockHex',
+        'chainCount',
+        'addressCount',
+        'fetchedAtIso',
+        'createdAt'
+      ])
+      && isValidId(data.ownerId)
+      && data.ownerId == request.auth.uid
+      && data.l1Block is int && data.l1Block >= 0
+      && isHexString(data.l1BlockHex, 3, 32)
+      && data.chainCount is int && data.chainCount >= 1 && data.chainCount <= 500
+      && data.addressCount is int && data.addressCount >= 1 && data.addressCount <= 50000
+      && data.fetchedAtIso is string && data.fetchedAtIso.size() >= 1 && data.fetchedAtIso.size() <= 64
+      && data.createdAt is timestamp;
+    }
+
+    function isValidAddressDirectoryEntry(data, dirId, varKey) {
+      return data.keys().hasAll([
+        'dirId',
+        'ownerId',
+        'varKey',
+        'chainId',
+        'chainName',
+        'layer',
+        'role',
+        'address',
+        'explorerUrl',
+        'l1Block',
+        'sortOrder',
+        'createdAt'
+      ])
+      && data.keys().hasOnly([
+        'dirId',
+        'ownerId',
+        'varKey',
+        'chainId',
+        'chainName',
+        'layer',
+        'role',
+        'address',
+        'explorerUrl',
+        'l1Block',
+        'sortOrder',
+        'createdAt'
+      ])
+      && isValidId(data.dirId)
+      && data.dirId == dirId
+      && isValidId(data.ownerId)
+      && data.ownerId == request.auth.uid
+      && isValidVarKey(data.varKey)
+      && data.varKey == varKey
+      && data.chainId is int && data.chainId > 0
+      && data.chainName is string && data.chainName.size() >= 1 && data.chainName.size() <= 80
+      && data.layer is string && data.layer in ['L1', 'L2', 'L1->L2', 'TOKEN_L1', 'TOKEN_L2']
+      && isValidRoleKey(data.role)
+      && isEthAddress(data.address)
+      && isValidHttpsUrl(data.explorerUrl)
+      && data.l1Block is int && data.l1Block >= 0
+      && data.sortOrder is int && data.sortOrder >= 0 && data.sortOrder <= 50000
+      && data.createdAt is timestamp;
+    }
+
+    // Collection 4: /addressDirectories/{dirId}
+    match /addressDirectories/{dirId} {
+      allow get: if isSignedIn()
+        && isValidId(dirId)
+        && existing().ownerId == request.auth.uid;
+
+      allow list: if isSignedIn()
+        && existing().ownerId == request.auth.uid;
+
+      allow create: if isVerifiedUser()
+        && isValidId(dirId)
+        && isValidAddressDirectory(incoming())
+        && incoming().createdAt == request.time;
+
+      allow update: if false;
+
+      allow delete: if isVerifiedUser()
+        && isValidId(dirId)
+        && existing().ownerId == request.auth.uid;
+
+      // Collection 5 (Subcollection): /addressDirectories/{dirId}/entries/{varKey}
+      match /entries/{varKey} {
+        allow get: if isSignedIn()
+          && isValidId(dirId)
+          && isValidVarKey(varKey)
+          && existing().ownerId == request.auth.uid
+          && get(/databases/$(database)/documents/addressDirectories/$(dirId)).data.ownerId == request.auth.uid;
+
+        allow list: if isSignedIn()
+          && isValidId(dirId)
+          && existing().ownerId == request.auth.uid
+          && get(/databases/$(database)/documents/addressDirectories/$(dirId)).data.ownerId == request.auth.uid;
+
+        allow create: if isVerifiedUser()
+          && isValidId(dirId)
+          && isValidVarKey(varKey)
+          && isValidAddressDirectoryEntry(incoming(), dirId, varKey)
+          && incoming().createdAt == request.time
+          && existsAfter(/databases/$(database)/documents/addressDirectories/$(dirId))
+          && getAfter(/databases/$(database)/documents/addressDirectories/$(dirId)).data.ownerId == request.auth.uid;
+
+        allow update: if false;
+
+        allow delete: if isVerifiedUser()
+          && isValidId(dirId)
+          && isValidVarKey(varKey)
+          && existing().ownerId == request.auth.uid
+          && (
+            !exists(/databases/$(database)/documents/addressDirectories/$(dirId))
+            || get(/databases/$(database)/documents/addressDirectories/$(dirId)).data.ownerId == request.auth.uid
+          );
+      }
+    }
+
+    // Pillar 2 & 5: Validation Blueprint — FuzzRun
+    function isValidFuzzRun(data) {
+      return data.keys().hasAll([
+        'ownerId',
+        'chainId',
+        'status',
+        'stopReason',
+        'engine',
+        'seed',
+        'rngState',
+        'trialSeq',
+        'trialsRequested',
+        'trialsExecuted',
+        'excludedCanonical',
+        'excludedHistorical',
+        'revertedCount',
+        'rpcErrorCount',
+        'nonRevertTotal',
+        'simEventObservedCount',
+        'uniqueSimEventCount',
+        'confirmedVulnerabilityCount',
+        'unknownVulnerabilityCount',
+        'evmPanicCount',
+        'fallbackCatchallCount',
+        'recoveryCount',
+        'elapsedMs',
+        'currentMc3Pack',
+        'l1BlockTag',
+        'uniqueSimEventKeys',
+        'highSignalSurvivors',
+        'panicSurvivors',
+        'topRevertReasons',
+        'historicalStats',
+        'createdAt',
+        'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'ownerId',
+        'chainId',
+        'status',
+        'stopReason',
+        'engine',
+        'seed',
+        'rngState',
+        'trialSeq',
+        'trialsRequested',
+        'trialsExecuted',
+        'excludedCanonical',
+        'excludedHistorical',
+        'revertedCount',
+        'rpcErrorCount',
+        'nonRevertTotal',
+        'simEventObservedCount',
+        'uniqueSimEventCount',
+        'confirmedVulnerabilityCount',
+        'unknownVulnerabilityCount',
+        'evmPanicCount',
+        'fallbackCatchallCount',
+        'recoveryCount',
+        'elapsedMs',
+        'currentMc3Pack',
+        'l1BlockTag',
+        'uniqueSimEventKeys',
+        'highSignalSurvivors',
+        'panicSurvivors',
+        'topRevertReasons',
+        'historicalStats',
+        'createdAt',
+        'updatedAt'
+      ])
+      && isValidId(data.ownerId)
+      && data.ownerId == request.auth.uid
+      && data.chainId is int && data.chainId > 0
+      && data.status is string && data.status in ['running', 'paused', 'stopped', 'completed', 'error']
+      && data.stopReason is string && data.stopReason.size() <= 160
+      && data.engine is string && data.engine in ['hybrid', 'multicall3', 'direct']
+      && data.seed is int
+      && data.rngState is int && data.rngState >= 0
+      && data.trialSeq is int && data.trialSeq >= 0
+      && data.trialsRequested is int && data.trialsRequested >= 0
+      && data.trialsExecuted is int && data.trialsExecuted >= 0
+      && data.excludedCanonical is int && data.excludedCanonical >= 0
+      && data.excludedHistorical is int && data.excludedHistorical >= 0
+      && data.revertedCount is int && data.revertedCount >= 0
+      && data.rpcErrorCount is int && data.rpcErrorCount >= 0
+      && data.nonRevertTotal is int && data.nonRevertTotal >= 0
+      && data.simEventObservedCount is int && data.simEventObservedCount >= 0
+      && data.uniqueSimEventCount is int && data.uniqueSimEventCount >= 0 && data.uniqueSimEventCount <= 100
+      && data.confirmedVulnerabilityCount is int && data.confirmedVulnerabilityCount == 0
+      && data.unknownVulnerabilityCount is int && data.unknownVulnerabilityCount >= 0
+      && data.evmPanicCount is int && data.evmPanicCount >= 0
+      && data.fallbackCatchallCount is int && data.fallbackCatchallCount >= 0
+      && data.recoveryCount is int && data.recoveryCount >= 0
+      && data.elapsedMs is int && data.elapsedMs >= 0
+      && data.currentMc3Pack is int && data.currentMc3Pack >= 25 && data.currentMc3Pack <= 500
+      && data.l1BlockTag is string
+      && data.l1BlockTag.size() >= 1 && data.l1BlockTag.size() <= 32
+      && data.l1BlockTag.matches('^(latest|0x[0-9a-fA-F]+)$')
+      && data.uniqueSimEventKeys is list
+      && data.uniqueSimEventKeys.size() <= 100
+      && (data.uniqueSimEventKeys.size() == 0 || data.uniqueSimEventKeys[0] is string)
+      && data.highSignalSurvivors is list
+      && data.highSignalSurvivors.size() <= 100
+      && (data.highSignalSurvivors.size() == 0 || data.highSignalSurvivors[0] is map)
+      && data.panicSurvivors is list
+      && data.panicSurvivors.size() <= 30
+      && (data.panicSurvivors.size() == 0 || data.panicSurvivors[0] is map)
+      && data.topRevertReasons is list
+      && data.topRevertReasons.size() <= 12
+      && (data.topRevertReasons.size() == 0 || data.topRevertReasons[0] is map)
+      && data.historicalStats is map
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    // Collection 6: /fuzzRuns/{runId}
+    match /fuzzRuns/{runId} {
+      allow get: if isSignedIn()
+        && isValidId(runId)
+        && existing().ownerId == request.auth.uid;
+
+      allow list: if isSignedIn()
+        && existing().ownerId == request.auth.uid;
+
+      allow create: if isVerifiedUser()
+        && isValidId(runId)
+        && isValidFuzzRun(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedUser()
+        && isValidId(runId)
+        && isValidFuzzRun(incoming())
+        && existing().ownerId == request.auth.uid
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().chainId == existing().chainId
+        && incoming().seed == existing().seed
+        && !(existing().status in ['completed'])
+        && incoming().updatedAt == request.time
+        && incoming().trialsExecuted >= existing().trialsExecuted
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'status',
+          'stopReason',
+          'engine',
+          'rngState',
+          'trialSeq',
+          'trialsRequested',
+          'trialsExecuted',
+          'excludedCanonical',
+          'excludedHistorical',
+          'revertedCount',
+          'rpcErrorCount',
+          'nonRevertTotal',
+          'simEventObservedCount',
+          'uniqueSimEventCount',
+          'confirmedVulnerabilityCount',
+          'unknownVulnerabilityCount',
+          'evmPanicCount',
+          'fallbackCatchallCount',
+          'recoveryCount',
+          'elapsedMs',
+          'currentMc3Pack',
+          'l1BlockTag',
+          'uniqueSimEventKeys',
+          'highSignalSurvivors',
+          'panicSurvivors',
+          'topRevertReasons',
+          'historicalStats',
+          'updatedAt'
+        ]);
+
+      allow delete: if isVerifiedUser()
+        && isValidId(runId)
+        && existing().ownerId == request.auth.uid;
+    }
+  }
+}
