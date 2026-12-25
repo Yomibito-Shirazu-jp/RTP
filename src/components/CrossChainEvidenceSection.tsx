@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   Check,
@@ -8,6 +8,7 @@ import {
   Download,
   KeyRound,
   Loader2,
+  RefreshCw,
   Search,
   ShieldAlert,
   ShieldCheck,
@@ -15,6 +16,7 @@ import {
 } from 'lucide-react';
 import type { ProxyMode } from '../types/bridge';
 import { shortenAddress } from '../lib/chains';
+import { copyTextWithFallback, triggerBrowserDownload } from '../lib/fileDownload';
 import { BRIDGE_INVENTORY_TARGETS, type BridgeInventoryReport } from '../lib/bridgeInventory';
 import {
   buildMultiChainEnvRegistry,
@@ -40,11 +42,14 @@ import {
   type TxReceiptForensicEvidence,
 } from '../lib/crossChainEvidence';
 import {
+  clearSavedSubjectWallet,
   connectBrowserWalletReadOnly,
   deriveAddressFromPublicKeyInput,
   hasBrowserWallet,
   inspectWalletL1Code,
+  loadSavedSubjectWallet,
   recoverWalletPublicKeyReadOnly,
+  saveSubjectWallet,
   type WalletIdentity,
 } from '../lib/wallet7702';
 
@@ -77,11 +82,13 @@ export function CrossChainEvidenceSection({
   activeInventoryReport = null,
   pythonSettings,
 }: CrossChainEvidenceSectionProps) {
-  // Wallet & Public Key state (100% read-only identity)
-  const [wallet, setWallet] = useState<WalletIdentity | null>(null);
+  // Wallet & Public Key state (100% read-only identity, persisted across reloads without private keys)
+  const [wallet, setWallet] = useState<WalletIdentity | null>(() => loadSavedSubjectWallet());
   const [walletBusy, setWalletBusy] = useState<boolean>(false);
   const [walletError, setWalletError] = useState<string | null>(null);
-  const [manualKeyInput, setManualKeyInput] = useState<string>('');
+  const [manualKeyInput, setManualKeyInput] = useState<string>(
+    () => loadSavedSubjectWallet()?.uncompressedPublicKey ?? loadSavedSubjectWallet()?.address ?? ''
+  );
 
   // 10-chain audit report state
   const [report, setReport] = useState<CrossChainEvidenceReport | null>(null);
@@ -117,10 +124,62 @@ export function CrossChainEvidenceSection({
 
   const handleCopy = async (key: string, text: string) => {
     if (!text) return;
-    await navigator.clipboard.writeText(text);
-    setCopiedKey(key);
-    setTimeout(() => setCopiedKey((curr) => (curr === key ? null : curr)), 1800);
+    const ok = await copyTextWithFallback(text);
+    if (ok) {
+      setCopiedKey(key);
+      setTimeout(() => setCopiedKey((curr) => (curr === key ? null : curr)), 1800);
+    }
   };
+
+  const refreshWalletOnChainState = useCallback(
+    async (target: WalletIdentity) => {
+      setWalletBusy(true);
+      setWalletError(null);
+      try {
+        const codeInfo = await inspectWalletL1Code({
+          address: target.address,
+          l1RpcUrl,
+          fallbackL1RpcUrl,
+          proxyMode,
+        });
+        const updated: WalletIdentity = { ...target, ...codeInfo };
+        setWallet(updated);
+        saveSubjectWallet(updated);
+      } catch (err) {
+        setWalletError(err instanceof Error ? err.message : String(err));
+      } finally {
+        setWalletBusy(false);
+      }
+    },
+    [l1RpcUrl, fallbackL1RpcUrl, proxyMode]
+  );
+
+  // Auto-refresh saved wallet's live held wei & EXTCODESIZE on mount / RPC change
+  useEffect(() => {
+    if (!wallet || !l1RpcUrl.trim()) return;
+    let cancelled = false;
+    void inspectWalletL1Code({
+      address: wallet.address,
+      l1RpcUrl,
+      fallbackL1RpcUrl,
+      proxyMode,
+    })
+      .then((info) => {
+        if (cancelled) return;
+        setWallet((prev) => {
+          if (!prev || prev.address.toLowerCase() !== wallet.address.toLowerCase()) return prev;
+          const next = { ...prev, ...info };
+          saveSubjectWallet(next);
+          return next;
+        });
+      })
+      .catch(() => {
+        // keep cached state if RPC temporarily unavailable
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [wallet?.address, l1RpcUrl, fallbackL1RpcUrl, proxyMode]);
 
   const handleConnectWallet = async () => {
     setWalletError(null);
@@ -132,6 +191,8 @@ export function CrossChainEvidenceSection({
         proxyMode,
       });
       setWallet(id);
+      saveSubjectWallet(id);
+      setManualKeyInput(id.uncompressedPublicKey ?? id.address);
     } catch (err) {
       setWalletError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -146,6 +207,10 @@ export function CrossChainEvidenceSection({
     try {
       const updated = await recoverWalletPublicKeyReadOnly(wallet);
       setWallet(updated);
+      saveSubjectWallet(updated);
+      if (updated.uncompressedPublicKey) {
+        setManualKeyInput(updated.uncompressedPublicKey);
+      }
     } catch (err) {
       setWalletError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -168,8 +233,10 @@ export function CrossChainEvidenceSection({
         l1CodeSizeBytes: null,
         l1AccountKind: 'UNKNOWN' as const,
         l1Eip7702Delegate: null,
+        l1BalanceWei: null,
+        l1BalanceEth: null,
       }));
-      setWallet({
+      const nextWallet: WalletIdentity = {
         source: derived.source,
         providerName: derived.source === 'PUBLIC_KEY_INPUT' ? '公開鍵から導出' : 'アドレス直接指定',
         address: derived.address,
@@ -179,7 +246,9 @@ export function CrossChainEvidenceSection({
         signatureProof: null,
         signedMessage: null,
         ...codeInfo,
-      });
+      };
+      setWallet(nextWallet);
+      saveSubjectWallet(nextWallet);
     } catch (err) {
       setWalletError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -604,15 +673,11 @@ export function CrossChainEvidenceSection({
           : fmt === 'py_engine'
             ? 'audit_matrix.py'
             : `opstack-10chains-auth-matrix-block${report?.l1Block ?? 'latest'}.${fmt}`;
-    const blob = new Blob([content], { type: mime });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = filename;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    URL.revokeObjectURL(url);
+    triggerBrowserDownload({
+      filename,
+      content,
+      mimeType: mime,
+    });
   };
 
   const handleForensicInspect = async (overrideInput?: string, overrideNetwork?: 'L1' | 'L2') => {
@@ -945,16 +1010,29 @@ export function CrossChainEvidenceSection({
             )}
 
             {wallet && (
-              <button
-                type="button"
-                onClick={() => {
-                  setWallet(null);
-                  setWalletError(null);
-                }}
-                className="text-[11px] text-slate-500 hover:text-slate-900 dark:hover:text-slate-100 underline whitespace-nowrap"
-              >
-                解除
-              </button>
+              <>
+                <button
+                  type="button"
+                  disabled={walletBusy}
+                  onClick={() => void refreshWalletOnChainState(wallet)}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-medium bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 whitespace-nowrap disabled:opacity-50"
+                >
+                  <RefreshCw className={`w-3 h-3 ${walletBusy ? 'animate-spin' : ''}`} />
+                  <span>残高(wei)再取得</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setWallet(null);
+                    setWalletError(null);
+                    setManualKeyInput('');
+                    clearSavedSubjectWallet();
+                  }}
+                  className="text-[11px] text-slate-500 hover:text-slate-900 dark:hover:text-slate-100 underline whitespace-nowrap"
+                >
+                  解除
+                </button>
+              </>
             )}
           </div>
         </div>
@@ -1014,6 +1092,27 @@ export function CrossChainEvidenceSection({
               >
                 {copiedKey === 'wallet-alias' ? <Check className="w-3 h-3 text-emerald-500" /> : <Copy className="w-3 h-3" />}
               </button>
+            </div>
+
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <strong className="text-slate-900 dark:text-slate-100">L1_BALANCE_WEI=</strong>
+                <span className="text-emerald-700 dark:text-emerald-400 font-semibold">
+                  {wallet.l1BalanceWei !== null
+                    ? `${wallet.l1BalanceWei} wei (${wallet.l1BalanceEth ?? '?'} ETH)`
+                    : '取得中 / 未取得'}
+                </span>
+              </div>
+              {wallet.l1BalanceWei !== null && (
+                <button
+                  type="button"
+                  onClick={() => void handleCopy('wallet-wei', wallet.l1BalanceWei!)}
+                  className="text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 shrink-0"
+                  title="保有 wei をコピー"
+                >
+                  {copiedKey === 'wallet-wei' ? <Check className="w-3 h-3 text-emerald-500" /> : <Copy className="w-3 h-3" />}
+                </button>
+              )}
             </div>
 
             <div>

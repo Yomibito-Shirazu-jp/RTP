@@ -17,6 +17,7 @@ import {
 import type { ProxyMode } from '../types/bridge';
 import type { BridgeInventoryReport } from '../lib/bridgeInventory';
 import { shortenAddress } from '../lib/chains';
+import { triggerBrowserDownload } from '../lib/fileDownload';
 import {
   buildNoCheatFactsMarkdown,
   buildNoCheatPythonCli,
@@ -173,15 +174,11 @@ export function NoCheatFactsSection({
   };
 
   const handleDownloadFile = (filename: string, content: string, mime = 'text/plain;charset=utf-8') => {
-    const blob = new Blob([content], { type: mime });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = filename;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    URL.revokeObjectURL(url);
+    triggerBrowserDownload({
+      filename,
+      content,
+      mimeType: mime,
+    });
   };
 
   const handleSaveBaseline = () => {

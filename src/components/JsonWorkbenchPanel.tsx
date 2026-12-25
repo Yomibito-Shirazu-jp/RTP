@@ -12,6 +12,7 @@ import {
   type UnifiedAmountMode,
   type UnifiedDestMode,
 } from '../lib/inspector';
+import { copyTextWithFallback, triggerBrowserDownload } from '../lib/fileDownload';
 
 interface JsonWorkbenchPanelProps {
   result: InspectionResult;
@@ -92,16 +93,20 @@ export function JsonWorkbenchPanel({
   }, [exportString, showFullPreview]);
 
   const handleCopy = async () => {
-    await navigator.clipboard.writeText(exportString);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 1800);
+    const ok = await copyTextWithFallback(exportString);
+    if (ok) {
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1800);
+    }
   };
 
   const handleCopyPythonConsts = async () => {
     const pyText = buildPythonAddressConstants(result, acctAddress);
-    await navigator.clipboard.writeText(pyText);
-    setCopiedPy(true);
-    setTimeout(() => setCopiedPy(false), 1800);
+    const ok = await copyTextWithFallback(pyText);
+    if (ok) {
+      setCopiedPy(true);
+      setTimeout(() => setCopiedPy(false), 1800);
+    }
   };
 
   const chainSlug = result.l2Chain.name
@@ -135,15 +140,11 @@ export function JsonWorkbenchPanel({
               null,
               2
             );
-    const blob = new Blob([jsonText], { type: 'application/json;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `${filePrefix}-chain${result.l2Chain.chainId}-block${result.l1Chain.latestBlock}.json`;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    URL.revokeObjectURL(url);
+    triggerBrowserDownload({
+      filename: `${filePrefix}-chain${result.l2Chain.chainId}-block${result.l1Chain.latestBlock}.json`,
+      content: jsonText,
+      mimeType: 'application/json;charset=utf-8',
+    });
   };
 
   const handleDownloadCsv = () => {
@@ -157,15 +158,11 @@ export function JsonWorkbenchPanel({
             dataset,
             unified: unifiedOpts,
           });
-    const blob = new Blob([csvText], { type: 'text/csv;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `${filePrefix}-chain${result.l2Chain.chainId}-block${result.l1Chain.latestBlock}.csv`;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    URL.revokeObjectURL(url);
+    triggerBrowserDownload({
+      filename: `${filePrefix}-chain${result.l2Chain.chainId}-block${result.l1Chain.latestBlock}.csv`,
+      content: csvText,
+      mimeType: 'text/csv;charset=utf-8',
+    });
   };
 
   return (

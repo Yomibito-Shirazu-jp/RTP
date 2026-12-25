@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import type { InspectionResult, ProxyMode } from '../types/bridge';
 import { getChainMeta, shortenAddress } from '../lib/chains';
+import { triggerBrowserDownload } from '../lib/fileDownload';
 import { formatJpyCompact, formatJpyFull } from '../lib/currency';
 import {
   BASE_L1_STANDARD_BRIDGE,
@@ -211,15 +212,11 @@ export function L1MintableTokensPanel({
       .toLowerCase()
       .replace(/[^a-z0-9]+/g, '-')
       .replace(/^-|-$/g, '');
-    const blob = new Blob([activeUnifiedJson], { type: 'application/json;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `l1-mintable-${chainSlug || 'base'}-chain${scanResult.chainId}-block${scanResult.l1Block}.json`;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    URL.revokeObjectURL(url);
+    triggerBrowserDownload({
+      filename: `l1-mintable-${chainSlug || 'base'}-chain${scanResult.chainId}-block${scanResult.l1Block}.json`,
+      content: activeUnifiedJson,
+      mimeType: 'application/json;charset=utf-8',
+    });
   };
 
   const handleCopySelected = async () => {
@@ -235,15 +232,11 @@ export function L1MintableTokensPanel({
       .toLowerCase()
       .replace(/[^a-z0-9]+/g, '-')
       .replace(/^-|-$/g, '');
-    const blob = new Blob([selectedUnifiedJson], { type: 'application/json;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `l1-mintable-selected-${chainSlug || 'base'}-chain${scanResult.chainId}-block${scanResult.l1Block}.json`;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    URL.revokeObjectURL(url);
+    triggerBrowserDownload({
+      filename: `l1-mintable-selected-${chainSlug || 'base'}-chain${scanResult.chainId}-block${scanResult.l1Block}.json`,
+      content: selectedUnifiedJson,
+      mimeType: 'application/json;charset=utf-8',
+    });
   };
 
   const toggleItem = (item: L1MintableTokenItem) => {

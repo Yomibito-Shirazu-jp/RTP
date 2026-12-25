@@ -18,6 +18,7 @@ import {
   SlidersHorizontal,
   Square,
   Trash2,
+  X,
   Zap,
 } from 'lucide-react';
 import type { ProxyMode } from '../types/bridge';
@@ -47,6 +48,7 @@ import {
 } from '../lib/fuzzRunDb';
 import { auth, signInWithGoogle, signOutUser } from '../firebase';
 import { shortenAddress } from '../lib/chains';
+import { copyTextWithFallback, triggerBrowserDownload } from '../lib/fileDownload';
 
 interface FraxtalLiveFuzzerPanelProps {
   l1RpcUrl: string;
@@ -115,6 +117,25 @@ export function FraxtalLiveFuzzerPanel({
   const [dbRuns, setDbRuns] = useState<SavedFuzzRunRecord[]>([]);
   const [dbLoadingList, setDbLoadingList] = useState<boolean>(false);
   const [showDbHistory, setShowDbHistory] = useState<boolean>(false);
+  const [exportPreview, setExportPreview] = useState<{
+    filename: string;
+    content: string;
+    blobUrl: string;
+    formatLabel: string;
+    sourceLabel: string;
+    byteLength: number;
+    recordCount: number;
+  } | null>(null);
+  const [exportCopied, setExportCopied] = useState<boolean>(false);
+
+  useEffect(() => {
+    const activeUrl = exportPreview?.blobUrl;
+    return () => {
+      if (activeUrl) {
+        URL.revokeObjectURL(activeUrl);
+      }
+    };
+  }, [exportPreview?.blobUrl]);
 
   const refreshDbRuns = useCallback(async () => {
     if (!auth.currentUser) {
@@ -186,7 +207,7 @@ export function FraxtalLiveFuzzerPanel({
 
   const startSession = useCallback(
     (checkpointToUse: FuzzCheckpoint | null, resumeDbRunId?: string | null) => {
-      sessionRef.current?.stop(false);
+      sessionRef.current?.discard();
       activeDbRunIdRef.current = resumeDbRunId ?? (checkpointToUse ? activeDbRunIdRef.current : null);
       lastAutoSavedStatusRef.current = null;
 
@@ -211,6 +232,7 @@ export function FraxtalLiveFuzzerPanel({
           initialCheckpoint: checkpointToUse,
         },
         (nextSnap) => {
+          if (sessionRef.current !== session) return;
           setSnapshot(nextSnap);
         }
       );
@@ -328,12 +350,19 @@ export function FraxtalLiveFuzzerPanel({
   }, []);
 
   const handleReset = useCallback(() => {
-    sessionRef.current?.stop(false);
+    const active = sessionRef.current;
     sessionRef.current = null;
+    active?.discard();
     activeDbRunIdRef.current = null;
+    lastAutoSavedStatusRef.current = null;
+    autoResumedOnceRef.current = true;
     clearFuzzCheckpoint();
     setSavedCheckpoint(null);
     setSnapshot(null);
+    setExportPreview(null);
+    setExportCopied(false);
+    setDbMessage(null);
+    setDbError(null);
   }, []);
 
   const handleManualSaveToDb = useCallback(async () => {
@@ -411,35 +440,185 @@ export function FraxtalLiveFuzzerPanel({
   const handleCopyCast = useCallback(
     async (sv: FuzzSurvivor, key: string) => {
       const cmd = buildCastCommandForSurvivor(sv, l1RpcUrl, derivedL2Urls[0] || 'https://rpc.frax.com');
-      try {
-        await navigator.clipboard.writeText(cmd);
+      const ok = await copyTextWithFallback(cmd);
+      if (ok) {
         setCopiedId(key);
         setTimeout(() => setCopiedId((prev) => (prev === key ? null : prev)), 1500);
-      } catch {
-        // ignore clipboard errors
       }
     },
     [l1RpcUrl, derivedL2Urls]
   );
 
-  const handleDownload = useCallback(
-    (format: 'jsonl' | 'csv') => {
-      if (!snapshot) return;
-      const content =
-        format === 'jsonl'
-          ? buildSurvivorsJsonl(snapshot.highSignalSurvivors, snapshot.panicSurvivors)
-          : buildSurvivorsCsv(snapshot.highSignalSurvivors, snapshot.panicSurvivors);
-      const mime = format === 'jsonl' ? 'application/x-ndjson;charset=utf-8' : 'text/csv;charset=utf-8';
-      const blob = new Blob([content], { type: mime });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `fraxtal_252_fuzz_survivors.${format}`;
-      a.click();
-      URL.revokeObjectURL(url);
+  const runExport = useCallback(
+    (
+      format: 'json' | 'jsonl' | 'csv',
+      opts: {
+        sourceLabel: string;
+        filenameBase: string;
+        summary: Record<string, unknown>;
+        highSignalSurvivors: FuzzSurvivor[];
+        panicSurvivors: FuzzSurvivor[];
+      }
+    ) => {
+      const hs = opts.highSignalSurvivors.map(reclassifySurvivor);
+      const pan = opts.panicSurvivors.map(reclassifySurvivor);
+      const recordCount = hs.length + pan.length;
+      let content: string;
+      let mimeType: string;
+      let ext: string;
+      let formatLabel: string;
+
+      if (format === 'json') {
+        content = JSON.stringify(
+          {
+            schema: 'fraxtal_252_fuzz_export_v2',
+            exportedAtIso: new Date().toISOString(),
+            verificationPolicy: {
+              simLogsDoesNotConfirmVulnerability: true,
+              independentAxes: [
+                'simEventObserved',
+                'persistentStateChange',
+                'securityImpact',
+                'vulnerabilityStatus',
+              ],
+            },
+            summary: opts.summary,
+            highSignalSurvivors: hs,
+            panicSurvivors: pan,
+          },
+          null,
+          2
+        );
+        mimeType = 'application/json;charset=utf-8';
+        ext = 'json';
+        formatLabel = 'JSON';
+      } else if (format === 'jsonl') {
+        const rows = buildSurvivorsJsonl(hs, pan);
+        content =
+          rows.trim().length > 0
+            ? rows
+            : `${JSON.stringify({ recordType: 'run_summary', exportedAtIso: new Date().toISOString(), ...opts.summary })}\n`;
+        mimeType = 'application/x-ndjson;charset=utf-8';
+        ext = 'jsonl';
+        formatLabel = 'JSONL';
+      } else {
+        content = buildSurvivorsCsv(hs, pan);
+        mimeType = 'text/csv;charset=utf-8';
+        ext = 'csv';
+        formatLabel = 'CSV';
+      }
+
+      const filename = `${opts.filenameBase}.${ext}`;
+      const { blobUrl, byteLength } = triggerBrowserDownload({
+        filename,
+        content,
+        mimeType,
+        autoRevokeMs: 0,
+      });
+
+      setExportCopied(false);
+      setExportPreview({
+        filename,
+        content,
+        blobUrl,
+        formatLabel,
+        sourceLabel: opts.sourceLabel,
+        byteLength,
+        recordCount,
+      });
     },
-    [snapshot]
+    []
   );
+
+  const handleDownload = useCallback(
+    (format: 'json' | 'jsonl' | 'csv') => {
+      if (snapshot) {
+        runExport(format, {
+          sourceLabel: `現在の探索結果 (${snapshot.trialsExecuted.toLocaleString()}件実行)`,
+          filenameBase: `fraxtal_252_fuzz_survivors_${snapshot.trialsExecuted}`,
+          summary: {
+            status: snapshot.status,
+            trialsExecuted: snapshot.trialsExecuted,
+            trialsRequested: snapshot.trialsRequested,
+            continuousMode: snapshot.continuousMode,
+            highSignalCount: snapshot.highSignalCount,
+            simEventObservedCount: snapshot.simEventObservedCount,
+            uniqueSimEventCount: snapshot.uniqueSimEventCount,
+            confirmedVulnerabilityCount: 0,
+            unknownVulnerabilityCount: snapshot.unknownVulnerabilityCount,
+            evmPanicCount: snapshot.evmPanicCount,
+            revertRatePct: snapshot.revertRatePct,
+            rpcRequestsCount: snapshot.rpcRequestsCount,
+            rpcErrorCount: snapshot.rpcErrorCount,
+          },
+          highSignalSurvivors: snapshot.highSignalSurvivors,
+          panicSurvivors: snapshot.panicSurvivors,
+        });
+        return;
+      }
+      if (savedCheckpoint) {
+        runExport(format, {
+          sourceLabel: `ローカルチェックポイント (${savedCheckpoint.executedTotal.toLocaleString()}件実行)`,
+          filenameBase: `fraxtal_252_checkpoint_${savedCheckpoint.executedTotal}`,
+          summary: {
+            seed: savedCheckpoint.seed,
+            trialsExecuted: savedCheckpoint.executedTotal,
+            nonRevertTotal: savedCheckpoint.nonRevertTotal,
+            highSignalCount: savedCheckpoint.highSignalSurvivors.length,
+            simEventObservedCount: savedCheckpoint.simEventObservedCount,
+            confirmedVulnerabilityCount: 0,
+            unknownVulnerabilityCount: savedCheckpoint.unknownVulnerabilityCount,
+            evmPanicCount: savedCheckpoint.panicSurvivors.length,
+            rpcRequestsCount: savedCheckpoint.rpcRequestsCount,
+            rpcErrorCount: savedCheckpoint.rpcErrorCount,
+            savedAtIso: new Date(savedCheckpoint.savedAtMs).toISOString(),
+          },
+          highSignalSurvivors: savedCheckpoint.highSignalSurvivors,
+          panicSurvivors: savedCheckpoint.panicSurvivors,
+        });
+      }
+    },
+    [snapshot, savedCheckpoint, runExport]
+  );
+
+  const handleDownloadDbRecord = useCallback(
+    (rec: SavedFuzzRunRecord, format: 'json' | 'jsonl' | 'csv') => {
+      const safeId = rec.runId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 32);
+      runExport(format, {
+        sourceLabel: `DB保存履歴 [${formatDbStatusLabel(rec.status)}] (${rec.trialsExecuted.toLocaleString()}件実行)`,
+        filenameBase: `fraxtal_252_db_${safeId}`,
+        summary: {
+          runId: rec.runId,
+          status: rec.status,
+          engine: rec.engine,
+          seed: rec.seed,
+          trialsExecuted: rec.trialsExecuted,
+          trialsRequested: rec.trialsRequested,
+          nonRevertTotal: rec.nonRevertTotal,
+          highSignalCount: rec.highSignalSurvivors.length,
+          simEventObservedCount: rec.simEventObservedCount,
+          uniqueSimEventCount: rec.uniqueSimEventCount,
+          confirmedVulnerabilityCount: 0,
+          unknownVulnerabilityCount: rec.unknownVulnerabilityCount,
+          evmPanicCount: rec.evmPanicCount,
+          stopReason: rec.stopReason || null,
+          updatedAtIso: rec.updatedAtIso,
+        },
+        highSignalSurvivors: rec.highSignalSurvivors,
+        panicSurvivors: rec.panicSurvivors,
+      });
+    },
+    [runExport]
+  );
+
+  const handleCopyExportPreview = useCallback(async () => {
+    if (!exportPreview) return;
+    const ok = await copyTextWithFallback(exportPreview.content);
+    if (ok) {
+      setExportCopied(true);
+      setTimeout(() => setExportCopied(false), 1800);
+    }
+  }, [exportPreview]);
 
   const isRunning =
     snapshot?.status === 'running' ||
@@ -546,7 +725,7 @@ export function FraxtalLiveFuzzerPanel({
             </button>
           )}
 
-          {snapshot && !isRunning && (
+          {(snapshot || (savedCheckpoint && savedCheckpoint.executedTotal > 0)) && (
             <button
               type="button"
               onClick={handleReset}
@@ -773,7 +952,25 @@ export function FraxtalLiveFuzzerPanel({
                         {rec.stopReason ? ` · ${rec.stopReason}` : ''}
                       </div>
                     </div>
-                    <div className="inline-flex items-center gap-1">
+                    <div className="inline-flex flex-wrap items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => handleDownloadDbRecord(rec, 'json')}
+                        className="inline-flex items-center gap-0.5 px-1.5 py-0.5 text-[10px] font-mono bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded hover:border-slate-400 text-slate-700 dark:text-slate-200 cursor-pointer"
+                        title="このDB保存履歴をJSONでダウンロード"
+                      >
+                        <Download className="w-2.5 h-2.5" />
+                        <span>JSON</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleDownloadDbRecord(rec, 'csv')}
+                        className="inline-flex items-center gap-0.5 px-1.5 py-0.5 text-[10px] font-mono bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded hover:border-slate-400 text-slate-700 dark:text-slate-200 cursor-pointer"
+                        title="このDB保存履歴をCSVでダウンロード"
+                      >
+                        <Download className="w-2.5 h-2.5" />
+                        <span>CSV</span>
+                      </button>
                       <button
                         type="button"
                         disabled={isRunning}
@@ -807,7 +1004,23 @@ export function FraxtalLiveFuzzerPanel({
             {savedCheckpoint.simEventObservedCount}件 · 脆弱性確定 0件 / 未確定(UNKNOWN) {savedCheckpoint.unknownVulnerabilityCount}件（保存時刻:{' '}
             {new Date(savedCheckpoint.savedAtMs).toLocaleTimeString()}）
           </div>
-          <div className="inline-flex items-center gap-1.5">
+          <div className="inline-flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => handleDownload('json')}
+              className="inline-flex items-center gap-1 px-2 py-1 text-[10px] font-mono bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded text-slate-700 dark:text-slate-200 hover:border-slate-400 cursor-pointer"
+            >
+              <Download className="w-3 h-3" />
+              <span>JSON保存</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => handleDownload('csv')}
+              className="inline-flex items-center gap-1 px-2 py-1 text-[10px] font-mono bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded text-slate-700 dark:text-slate-200 hover:border-slate-400 cursor-pointer"
+            >
+              <Download className="w-3 h-3" />
+              <span>CSV保存</span>
+            </button>
             <button
               type="button"
               onClick={() => startSession(savedCheckpoint)}
@@ -823,6 +1036,64 @@ export function FraxtalLiveFuzzerPanel({
               破棄して最初から
             </button>
           </div>
+        </div>
+      )}
+
+      {/* Inline Export Output & Fallback Box (guarantees access even when iframe sandbox blocks auto-download) */}
+      {exportPreview && (
+        <div className="rounded-md border border-sky-200 dark:border-sky-900/70 bg-sky-50/70 dark:bg-sky-950/30 p-3 space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+            <div className="space-y-0.5">
+              <div className="font-semibold text-sky-950 dark:text-sky-100 font-mono">
+                エクスポート出力 [{exportPreview.formatLabel}]: {exportPreview.filename} ({(exportPreview.byteLength / 1024).toFixed(1)} KB · 検出レコード {exportPreview.recordCount}件)
+              </div>
+              <div className="text-[10px] text-sky-800 dark:text-sky-300">
+                {exportPreview.sourceLabel} · 自動ダウンロードがプレビュー画面の制限で開始されない場合は、右の「リンクから保存（または右クリック→名前を付けて保存）」か「全文コピー」をお使いください。
+              </div>
+            </div>
+            <div className="inline-flex flex-wrap items-center gap-1.5">
+              <a
+                href={exportPreview.blobUrl}
+                download={exportPreview.filename}
+                className="inline-flex items-center gap-1 px-2.5 py-1 text-[10px] font-semibold bg-sky-600 hover:bg-sky-700 text-white rounded"
+              >
+                <Download className="w-3 h-3" />
+                <span>リンクから保存</span>
+              </a>
+              <button
+                type="button"
+                onClick={() => void handleCopyExportPreview()}
+                className="inline-flex items-center gap-1 px-2.5 py-1 text-[10px] font-semibold bg-white dark:bg-slate-900 border border-sky-300 dark:border-sky-800 text-sky-900 dark:text-sky-100 rounded hover:bg-sky-100 dark:hover:bg-sky-900/40 cursor-pointer"
+              >
+                {exportCopied ? (
+                  <>
+                    <Check className="w-3 h-3 text-emerald-500" />
+                    <span>コピーしました</span>
+                  </>
+                ) : (
+                  <>
+                    <Copy className="w-3 h-3" />
+                    <span>全文コピー</span>
+                  </>
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={() => setExportPreview(null)}
+                title="閉じる"
+                className="p-1 text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+          <textarea
+            readOnly
+            rows={6}
+            value={exportPreview.content}
+            onFocus={(e) => e.currentTarget.select()}
+            className="w-full font-mono text-[10px] leading-relaxed p-2 rounded border border-sky-200 dark:border-sky-900 bg-white dark:bg-slate-950 text-slate-800 dark:text-slate-200"
+          />
         </div>
       )}
 
@@ -1026,7 +1297,40 @@ export function FraxtalLiveFuzzerPanel({
             </div>
           )}
 
-          {/* Export Buttons + Live Survivors & Panics Feed */}
+          {/* Always-available Export Strip for Current Live Run */}
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-slate-100 dark:border-slate-800/80 text-[10px]">
+            <span className="font-mono text-slate-500 dark:text-slate-400">
+              現在の実行結果エクスポート（{snapshot.trialsExecuted.toLocaleString()}件実行 · 検出 {totalFindings}件）
+            </span>
+            <div className="inline-flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => handleDownload('json')}
+                className="inline-flex items-center gap-1 px-2 py-1 text-[10px] font-mono bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded hover:border-slate-400 text-slate-700 dark:text-slate-200 cursor-pointer"
+              >
+                <Download className="w-3 h-3" />
+                <span>JSON保存</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => handleDownload('jsonl')}
+                className="inline-flex items-center gap-1 px-2 py-1 text-[10px] font-mono bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded hover:border-slate-400 text-slate-700 dark:text-slate-200 cursor-pointer"
+              >
+                <Download className="w-3 h-3" />
+                <span>JSONL保存</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => handleDownload('csv')}
+                className="inline-flex items-center gap-1 px-2 py-1 text-[10px] font-mono bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded hover:border-slate-400 text-slate-700 dark:text-slate-200 cursor-pointer"
+              >
+                <Download className="w-3 h-3" />
+                <span>CSV保存</span>
+              </button>
+            </div>
+          </div>
+
+          {/* Live Survivors & Panics Feed */}
           {totalFindings > 0 && (
             <div className="space-y-2 pt-1.5 border-t border-slate-200 dark:border-slate-800">
               <div className="rounded border border-amber-200/80 dark:border-amber-900/60 bg-amber-50/70 dark:bg-amber-950/25 px-2.5 py-1.5 text-[10px] text-amber-900 dark:text-amber-200">
@@ -1039,24 +1343,6 @@ export function FraxtalLiveFuzzerPanel({
                   <span>
                     検出 {snapshot.highSignalCount}件（Simイベント観測 {snapshot.simEventObservedCount}件 / 脆弱性確定 0件 / 未確定 {snapshot.unknownVulnerabilityCount}件 / EVM Panic {snapshot.evmPanicCount}件）
                   </span>
-                </div>
-                <div className="inline-flex items-center gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => handleDownload('jsonl')}
-                    className="inline-flex items-center gap-1 px-2 py-1 text-[10px] font-mono bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded hover:border-slate-400 text-slate-700 dark:text-slate-200 cursor-pointer"
-                  >
-                    <Download className="w-3 h-3" />
-                    <span>JSONL保存</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleDownload('csv')}
-                    className="inline-flex items-center gap-1 px-2 py-1 text-[10px] font-mono bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded hover:border-slate-400 text-slate-700 dark:text-slate-200 cursor-pointer"
-                  >
-                    <Download className="w-3 h-3" />
-                    <span>CSV保存</span>
-                  </button>
                 </div>
               </div>
 

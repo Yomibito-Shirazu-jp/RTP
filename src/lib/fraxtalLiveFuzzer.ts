@@ -842,12 +842,15 @@ export class FraxtalLiveFuzzerSession {
   private paused = false;
   private pauseResolvers: Array<() => void> = [];
   private running = false;
+  private discarded = false;
 
   // Persistent counters across pause/resume & checkpoint recovery
   private rngCtrl: StatefulRng;
   private rng: () => number;
   private seenHashes = new Set<string>();
   private sentinelCache = new Map<string, { status: string; returnData: string }>();
+  private simProbeCache = new Map<string, { simLogsCount: number | null; simGasUsed: number | null }>();
+  private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
   private revertReasons = new Map<string, number>();
   private highSignalSurvivors: FuzzSurvivor[] = [];
   private panicSurvivors: FuzzSurvivor[] = [];
@@ -1006,7 +1009,7 @@ export class FraxtalLiveFuzzerSession {
   }
 
   public persistCheckpointNow(wasRunning: boolean, force = false): void {
-    if (this.cfg.persistCheckpoint === false) return;
+    if (this.discarded || this.cfg.persistCheckpoint === false) return;
     const now = Date.now();
     if (!force && now - this.lastCheckpointWriteMs < 3000) return;
     const cp = this.exportCheckpoint(wasRunning);
@@ -1269,11 +1272,12 @@ export class FraxtalLiveFuzzerSession {
   }
 
   private emit(): void {
+    if (this.discarded) return;
     this.onUpdate(this.getSnapshot());
   }
 
   public pause(): void {
-    if (!this.running || this.paused) return;
+    if (this.discarded || !this.running || this.paused) return;
     this.paused = true;
     if (this.activeSegmentStartMs > 0) {
       this.elapsedBeforeMs += Date.now() - this.activeSegmentStartMs;
@@ -1285,7 +1289,7 @@ export class FraxtalLiveFuzzerSession {
   }
 
   public resume(): void {
-    if (!this.running || !this.paused) return;
+    if (this.discarded || !this.running || !this.paused) return;
     this.paused = false;
     this.activeSegmentStartMs = Date.now();
     this.status = 'running';
@@ -1295,7 +1299,32 @@ export class FraxtalLiveFuzzerSession {
     this.emit();
   }
 
+  private stopHeartbeat(): void {
+    if (this.heartbeatTimer !== null) {
+      clearInterval(this.heartbeatTimer);
+      this.heartbeatTimer = null;
+    }
+  }
+
+  /**
+   * Immediately abort and silence this session without writing any checkpoint or emitting
+   * stale snapshots. Used by Reset / Discard so in-flight RPCs cannot resurrect cleared state.
+   */
+  public discard(): void {
+    this.discarded = true;
+    this.paused = false;
+    this.running = false;
+    this.activeSegmentStartMs = 0;
+    this.nextRetryInSec = null;
+    this.stopHeartbeat();
+    this.releaseWakeLock();
+    const resolvers = this.pauseResolvers.splice(0);
+    for (const r of resolvers) r();
+    this.abortController?.abort();
+  }
+
   public stop(preserveRunningFlag = false): void {
+    if (this.discarded) return;
     if (this.running && !this.paused && this.activeSegmentStartMs > 0) {
       this.elapsedBeforeMs += Date.now() - this.activeSegmentStartMs;
       this.activeSegmentStartMs = 0;
@@ -1304,6 +1333,7 @@ export class FraxtalLiveFuzzerSession {
     this.paused = false;
     this.running = false;
     this.nextRetryInSec = null;
+    this.stopHeartbeat();
     this.releaseWakeLock();
     const resolvers = this.pauseResolvers.splice(0);
     for (const r of resolvers) r();
@@ -1879,53 +1909,83 @@ export class FraxtalLiveFuzzerSession {
     const url = client.rpcUrl;
     const managedMatch = url.match(/^managed:\/\/(alchemy|drpc)\/([a-z0-9_-]+)$/i);
     this.rpcRequestsCount += 1;
-    const signal = this.abortController?.signal;
+    const parentSignal = this.abortController?.signal;
+    const BATCH_TIMEOUT_MS = 20_000;
 
-    const doFetch = async (useProxy: boolean): Promise<Response> => {
-      if (managedMatch) {
-        return fetch('/api/rpc-managed', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            provider: managedMatch[1].toLowerCase(),
-            network: managedMatch[2].toLowerCase(),
-            payload: batchPayload,
-          }),
-          signal,
-        });
+    const doFetchText = async (useProxy: boolean): Promise<{ ok: boolean; status: number; text: string }> => {
+      const reqCtrl = new AbortController();
+      let timedOut = false;
+      const onParentAbort = () => reqCtrl.abort();
+      if (parentSignal) {
+        if (parentSignal.aborted) {
+          throw new DOMException('Aborted', 'AbortError');
+        }
+        parentSignal.addEventListener('abort', onParentAbort, { once: true });
       }
-      if (useProxy) {
-        return fetch('/api/rpc-proxy', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ rpcUrl: url, payload: batchPayload }),
-          signal,
-        });
+      const timer = setTimeout(() => {
+        timedOut = true;
+        reqCtrl.abort();
+      }, BATCH_TIMEOUT_MS);
+
+      try {
+        const res = managedMatch
+          ? await fetch('/api/rpc-managed', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                provider: managedMatch[1].toLowerCase(),
+                network: managedMatch[2].toLowerCase(),
+                payload: batchPayload,
+              }),
+              signal: reqCtrl.signal,
+            })
+          : useProxy
+            ? await fetch('/api/rpc-proxy', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ rpcUrl: url, payload: batchPayload }),
+                signal: reqCtrl.signal,
+              })
+            : await fetch(url, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(batchPayload),
+                signal: reqCtrl.signal,
+              });
+        const text = await res.text();
+        return { ok: res.ok, status: res.status, text };
+      } catch (err) {
+        if (timedOut && !parentSignal?.aborted) {
+          throw new Error(`Batch RPC timed out (${BATCH_TIMEOUT_MS}ms)`);
+        }
+        throw err;
+      } finally {
+        clearTimeout(timer);
+        parentSignal?.removeEventListener('abort', onParentAbort);
       }
-      return fetch(url, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(batchPayload),
-        signal,
-      });
     };
 
-    let res: Response;
+    let fetched: { ok: boolean; status: number; text: string };
     try {
-      res = await doFetch(this.cfg.proxyMode === 'proxy');
-      if (!res.ok && !managedMatch && this.cfg.proxyMode === 'auto') {
-        res = await doFetch(true);
+      fetched = await doFetchText(this.cfg.proxyMode === 'proxy');
+      if (!fetched.ok && !managedMatch && this.cfg.proxyMode === 'auto') {
+        fetched = await doFetchText(true);
       }
     } catch (err) {
       if (err instanceof DOMException && err.name === 'AbortError') throw err;
       if (!managedMatch && this.cfg.proxyMode === 'auto') {
-        res = await doFetch(true);
+        fetched = await doFetchText(true);
       } else {
         throw err;
       }
     }
 
-    const parsed = (await res.json()) as unknown;
+    let parsed: unknown = null;
+    try {
+      parsed = JSON.parse(fetched.text) as unknown;
+    } catch {
+      throw new Error(`Batch RPC non-JSON HTTP ${fetched.status}`);
+    }
     if (Array.isArray(parsed)) {
       const byId = new Map<number, JsonRpcResponse<Hex>>();
       for (const item of parsed as Array<JsonRpcResponse<Hex>>) {
@@ -1933,11 +1993,13 @@ export class FraxtalLiveFuzzerSession {
       }
       return batchPayload.map((req) => byId.get(req.id));
     }
-    // Fallback to sequential callRaw if node rejects JSON-RPC batching
-    const out: Array<JsonRpcResponse<Hex>> = [];
-    for (const req of batchPayload) {
+    // Fallback to sequential callRaw only for small batches so a rejected batch cannot stall a worker
+    const out: Array<JsonRpcResponse<Hex> | undefined> = [];
+    for (const req of batchPayload.slice(0, 10)) {
+      if (this.discarded || !this.running || parentSignal?.aborted) break;
       out.push(await client.callRaw<Hex>(req.method, req.params));
     }
+    while (out.length < batchPayload.length) out.push(undefined);
     return out;
   }
 
@@ -2077,6 +2139,7 @@ export class FraxtalLiveFuzzerSession {
     }
 
     for (const item of missing) {
+      if (this.discarded || !this.running || this.abortController?.signal.aborted) break;
       const client = item.layer === 'L1' ? l1Client : l2Client;
       if (!client) continue;
       const btag = item.layer === 'L1' ? this.l1BlockTag : 'latest';
@@ -2096,7 +2159,10 @@ export class FraxtalLiveFuzzerSession {
     }
 
     let newSimEventObserved = 0;
+    let simProbesThisWave = 0;
+    const MAX_SIM_PROBES_PER_WAVE = 10;
     for (const sv of waveRaw) {
+      if (this.discarded || !this.running || this.abortController?.signal.aborted) break;
       const key = `${sv.layer}|${sv.target}|${sv.caller}|${sv.valueWei}`;
       const sent = this.sentinelCache.get(key) || { status: 'REVERT', returnData: '0x' };
       const sentinelReverted = sent.status !== 'SUCCESS';
@@ -2112,30 +2178,43 @@ export class FraxtalLiveFuzzerSession {
 
         // Probe read-only eth_simulateV1 strictly to observe whether simulation emits logs (NOT to claim CRITICAL!)
         if (isSimEventProbeSelector(sv)) {
-          const simClient = sv.layer === 'L1' ? l1Client : l2Client;
-          if (simClient) {
-            const btag = sv.layer === 'L1' ? this.l1BlockTag : 'latest';
-            const co: Record<string, string> = {
-              from: sv.caller,
-              to: sv.target,
-              data: sv.calldata,
-              gas: '0x200000',
-            };
-            if (sv.valueWei !== '0') co.value = '0x' + BigInt(sv.valueWei).toString(16);
-            try {
-              const simRes = await simClient.callRaw<
-                Array<{ calls?: Array<{ status?: string; gasUsed?: string; logs?: unknown[] }> }>
-              >('eth_simulateV1', [{ blockStateCalls: [{ calls: [co] }], validation: false }, btag]);
-              const firstCall = Array.isArray(simRes.result) ? simRes.result[0]?.calls?.[0] : undefined;
-              if (firstCall && firstCall.status === '0x1') {
-                sv.simLogsCount = Array.isArray(firstCall.logs) ? firstCall.logs.length : 0;
-                sv.simGasUsed =
-                  typeof firstCall.gasUsed === 'string' && firstCall.gasUsed.startsWith('0x')
-                    ? Number(BigInt(firstCall.gasUsed))
-                    : null;
+          const probeKey = `${sv.layer}|${sv.target}|${sv.selectorName}|${sv.caller}|${sv.valueWei}|${sv.argMutation}`;
+          const cachedProbe = this.simProbeCache.get(probeKey);
+          if (cachedProbe) {
+            sv.simLogsCount = cachedProbe.simLogsCount;
+            sv.simGasUsed = cachedProbe.simGasUsed;
+          } else if (simProbesThisWave < MAX_SIM_PROBES_PER_WAVE) {
+            const simClient = sv.layer === 'L1' ? l1Client : l2Client;
+            if (simClient) {
+              simProbesThisWave += 1;
+              const btag = sv.layer === 'L1' ? this.l1BlockTag : 'latest';
+              const co: Record<string, string> = {
+                from: sv.caller,
+                to: sv.target,
+                data: sv.calldata,
+                gas: '0x200000',
+              };
+              if (sv.valueWei !== '0') co.value = '0x' + BigInt(sv.valueWei).toString(16);
+              try {
+                const simRes = await simClient.callRaw<
+                  Array<{ calls?: Array<{ status?: string; gasUsed?: string; logs?: unknown[] }> }>
+                >('eth_simulateV1', [{ blockStateCalls: [{ calls: [co] }], validation: false }, btag]);
+                const firstCall = Array.isArray(simRes.result) ? simRes.result[0]?.calls?.[0] : undefined;
+                if (firstCall && firstCall.status === '0x1') {
+                  sv.simLogsCount = Array.isArray(firstCall.logs) ? firstCall.logs.length : 0;
+                  sv.simGasUsed =
+                    typeof firstCall.gasUsed === 'string' && firstCall.gasUsed.startsWith('0x')
+                      ? Number(BigInt(firstCall.gasUsed))
+                      : null;
+                }
+                if (this.simProbeCache.size > 4000) this.simProbeCache.clear();
+                this.simProbeCache.set(probeKey, {
+                  simLogsCount: sv.simLogsCount,
+                  simGasUsed: sv.simGasUsed,
+                });
+              } catch (err) {
+                if (err instanceof DOMException && err.name === 'AbortError') throw err;
               }
-            } catch (err) {
-              if (err instanceof DOMException && err.name === 'AbortError') throw err;
             }
           }
         }
@@ -2206,6 +2285,12 @@ export class FraxtalLiveFuzzerSession {
 
     // Acquire Screen Wake Lock to prevent system sleep during long multi-hour sweeps
     void this.acquireWakeLock();
+    this.stopHeartbeat();
+    this.heartbeatTimer = setInterval(() => {
+      if (this.running && !this.paused && !this.discarded) {
+        this.emit();
+      }
+    }, 1000);
     if (typeof document !== 'undefined') {
       this.visibilityListener = () => {
         if (document.visibilityState === 'visible' && this.running && !this.paused) {
@@ -2373,7 +2458,11 @@ export class FraxtalLiveFuzzerSession {
               waveCount += 1;
             }
 
-            if (waveCount === 0) break;
+            if (waveCount === 0) {
+              this.seenHashes.clear();
+              await new Promise<void>((r) => setTimeout(r, 50));
+              continue;
+            }
 
             type WorkItem = { kind: 'mc3' | 'direct'; layer: FuzzLayer; chunk: FuzzTrial[] };
             const workQueue: WorkItem[] = [];
@@ -2406,6 +2495,7 @@ export class FraxtalLiveFuzzerSession {
                     ? await this.execMc3Chunk(client, item.chunk, btag)
                     : await this.execDirectChunk(client, item.chunk, btag);
 
+                if (this.discarded || !this.running || signal.aborted) break;
                 this.executedTotal += item.chunk.length;
                 this.revertedCount += res.reverted;
                 this.rpcErrorCount += res.rpcErrors;
@@ -2490,6 +2580,7 @@ export class FraxtalLiveFuzzerSession {
         this.emit();
       }
     } catch (err) {
+      this.stopHeartbeat();
       this.releaseWakeLock();
       if (err instanceof DOMException && err.name === 'AbortError') {
         this.running = false;
@@ -2502,6 +2593,8 @@ export class FraxtalLiveFuzzerSession {
       this.status = 'error';
       this.persistCheckpointNow(false, true);
       this.emit();
+    } finally {
+      this.stopHeartbeat();
     }
   }
 }

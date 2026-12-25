@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import type { InspectionResult, ProxyMode } from '../types/bridge';
 import { shortenAddress } from '../lib/chains';
+import { triggerBrowserDownload } from '../lib/fileDownload';
 import { formatJpyCompact, formatJpyFull } from '../lib/currency';
 import {
   inspectL2TokenDirectoryUnified,
@@ -200,15 +201,11 @@ export function L2TokenDirectoryPanel({
         : filterTab === 'l2_native_only'
           ? '-l2native'
           : '-l2tokens-pairs';
-    const blob = new Blob([activeUnifiedJson], { type: 'application/json;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `unified${suffix}-${chainSlug || 'l2'}-chain${dirResult.chainId}-block${dirResult.l1Block}.json`;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    URL.revokeObjectURL(url);
+    triggerBrowserDownload({
+      filename: `unified${suffix}-${chainSlug || 'l2'}-chain${dirResult.chainId}-block${dirResult.l1Block}.json`,
+      content: activeUnifiedJson,
+      mimeType: 'application/json;charset=utf-8',
+    });
   };
 
   const handleCopySelected = async () => {
@@ -224,15 +221,11 @@ export function L2TokenDirectoryPanel({
       .toLowerCase()
       .replace(/[^a-z0-9]+/g, '-')
       .replace(/^-|-$/g, '');
-    const blob = new Blob([selectedUnifiedJson], { type: 'application/json;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `unified-selected-${chainSlug || 'l2'}-chain${dirResult.chainId}-block${dirResult.l1Block}.json`;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    URL.revokeObjectURL(url);
+    triggerBrowserDownload({
+      filename: `unified-selected-${chainSlug || 'l2'}-chain${dirResult.chainId}-block${dirResult.l1Block}.json`,
+      content: selectedUnifiedJson,
+      mimeType: 'application/json;charset=utf-8',
+    });
   };
 
   return (

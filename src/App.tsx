@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import type { ProxyMode } from './types/bridge';
 import { DEFAULT_DRPC_L1_RPC, shortenAddress } from './lib/chains';
+import { copyTextWithFallback, triggerBrowserDownload } from './lib/fileDownload';
 import {
   FALLBACK_USD_JPY_RATE,
   fetchLiveUsdJpyRate,
@@ -311,9 +312,11 @@ export default function App() {
 
   const handleCopy = async (key: string, text: string) => {
     if (!text) return;
-    await navigator.clipboard.writeText(text);
-    setCopiedKey(key);
-    setTimeout(() => setCopiedKey((curr) => (curr === key ? null : curr)), 1800);
+    const ok = await copyTextWithFallback(text);
+    if (ok) {
+      setCopiedKey(key);
+      setTimeout(() => setCopiedKey((curr) => (curr === key ? null : curr)), 1800);
+    }
   };
 
   const handleDownloadOutput = (fmt: 'truth_json' | 'python') => {
@@ -332,15 +335,11 @@ export default function App() {
       fmt === 'truth_json'
         ? `${slug}-truth-block${report.l1Block}.json`
         : getPythonExportFilename(report, pythonSettings.mode);
-    const blob = new Blob([content], { type: mime });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = filename;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    URL.revokeObjectURL(url);
+    triggerBrowserDownload({
+      filename,
+      content,
+      mimeType: mime,
+    });
   };
 
   const multiMirrorTokens = useMemo(
@@ -393,7 +392,7 @@ export default function App() {
             href="#evidence-section"
             className="hover:text-slate-900 dark:hover:text-slate-100 hover:underline underline-offset-4 transition-colors whitespace-nowrap shrink-0"
           >
-            横断境界検証
+            起点ウォレット・横断検証
           </a>
         </nav>
 

@@ -36,6 +36,8 @@ export interface RpcCallerOptions {
   proxyMode: ProxyMode;
   signal?: AbortSignal;
   onRequest?: () => void;
+  /** Per-attempt HTTP timeout covering headers + body read (default 25_000 ms). */
+  requestTimeoutMs?: number;
 }
 
 const corsBlockedHosts = new Set<string>();
@@ -154,6 +156,7 @@ export class SmartRpcClient {
   private readonly proxyMode: ProxyMode;
   private readonly signal?: AbortSignal;
   private readonly onRequest?: () => void;
+  private readonly requestTimeoutMs: number;
   private nextId = 1;
   private multicallSupported: boolean | null = null;
 
@@ -166,6 +169,7 @@ export class SmartRpcClient {
     this.proxyMode = opts.proxyMode;
     this.signal = opts.signal;
     this.onRequest = opts.onRequest;
+    this.requestTimeoutMs = Math.max(3000, Math.min(120_000, opts.requestTimeoutMs ?? 25_000));
   }
 
   private async postJsonSingle<T>(targetUrl: string, payload: unknown, maxAttempts: number): Promise<T> {
@@ -182,33 +186,59 @@ export class SmartRpcClient {
 
       this.onRequest?.();
 
-      try {
-        const res = managedMatch
-          ? await fetch('/api/rpc-managed', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({
-                provider: managedMatch[1].toLowerCase(),
-                network: managedMatch[2].toLowerCase(),
-                payload,
-              }),
-              signal: this.signal,
-            })
-          : useProxy
-            ? await fetch('/api/rpc-proxy', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ rpcUrl: targetUrl, payload }),
-                signal: this.signal,
-              })
-            : await fetch(targetUrl, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify(payload),
-                signal: this.signal,
-              });
+      const reqCtrl = new AbortController();
+      let timedOut = false;
+      const onParentAbort = () => reqCtrl.abort();
+      if (this.signal) {
+        if (this.signal.aborted) {
+          throw new DOMException('Scan cancelled by user', 'AbortError');
+        }
+        this.signal.addEventListener('abort', onParentAbort, { once: true });
+      }
+      const timeoutTimer = setTimeout(() => {
+        timedOut = true;
+        reqCtrl.abort();
+      }, this.requestTimeoutMs);
 
-        const rawText = await res.text();
+      try {
+        let res: Response;
+        let rawText: string;
+        try {
+          res = managedMatch
+            ? await fetch('/api/rpc-managed', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                  provider: managedMatch[1].toLowerCase(),
+                  network: managedMatch[2].toLowerCase(),
+                  payload,
+                }),
+                signal: reqCtrl.signal,
+              })
+            : useProxy
+              ? await fetch('/api/rpc-proxy', {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({ rpcUrl: targetUrl, payload }),
+                  signal: reqCtrl.signal,
+                })
+              : await fetch(targetUrl, {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify(payload),
+                  signal: reqCtrl.signal,
+                });
+
+          rawText = await res.text();
+        } catch (fetchErr) {
+          if (timedOut && !this.signal?.aborted) {
+            throw new Error(`RPC request timed out (${this.requestTimeoutMs}ms) on ${targetUrl}`);
+          }
+          throw fetchErr;
+        } finally {
+          clearTimeout(timeoutTimer);
+          this.signal?.removeEventListener('abort', onParentAbort);
+        }
         let json: T | null = null;
         try {
           json = JSON.parse(rawText) as T;

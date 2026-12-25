@@ -1,4 +1,5 @@
 import {
+  formatEther,
   getAddress,
   hashMessage,
   keccak256,
@@ -36,6 +37,89 @@ export interface WalletIdentity {
   l1CodeSizeBytes: number | null;
   l1AccountKind: 'EOA_EMPTY' | 'EIP7702_DELEGATED_EOA' | 'SMART_CONTRACT' | 'UNKNOWN';
   l1Eip7702Delegate: Address | null;
+  l1BalanceWei: string | null;
+  l1BalanceEth: string | null;
+}
+
+const SUBJECT_WALLET_STORAGE_KEY = 'bridge_proof_subject_wallet_v1';
+
+export function loadSavedSubjectWallet(): WalletIdentity | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.localStorage.getItem(SUBJECT_WALLET_STORAGE_KEY);
+    if (!raw) return null;
+    const p = JSON.parse(raw) as Partial<WalletIdentity>;
+    if (!p || typeof p.address !== 'string' || !/^0x[0-9a-fA-F]{40}$/.test(p.address)) {
+      return null;
+    }
+    const source: WalletIdentity['source'] =
+      p.source === 'BROWSER_WALLET' || p.source === 'PUBLIC_KEY_INPUT' || p.source === 'ADDRESS_INPUT'
+        ? p.source
+        : 'ADDRESS_INPUT';
+    return {
+      source,
+      providerName: typeof p.providerName === 'string' ? p.providerName : '保存済ウォレット',
+      address: getAddress(p.address),
+      chainId: typeof p.chainId === 'number' ? p.chainId : 1,
+      uncompressedPublicKey:
+        typeof p.uncompressedPublicKey === 'string' && p.uncompressedPublicKey.startsWith('0x')
+          ? (p.uncompressedPublicKey as Hex)
+          : null,
+      compressedPublicKey:
+        typeof p.compressedPublicKey === 'string' && p.compressedPublicKey.startsWith('0x')
+          ? (p.compressedPublicKey as Hex)
+          : null,
+      signatureProof: null,
+      signedMessage: null,
+      l1CodeSizeBytes: typeof p.l1CodeSizeBytes === 'number' ? p.l1CodeSizeBytes : null,
+      l1AccountKind:
+        p.l1AccountKind === 'EOA_EMPTY' ||
+        p.l1AccountKind === 'EIP7702_DELEGATED_EOA' ||
+        p.l1AccountKind === 'SMART_CONTRACT'
+          ? p.l1AccountKind
+          : 'UNKNOWN',
+      l1Eip7702Delegate:
+        typeof p.l1Eip7702Delegate === 'string' && /^0x[0-9a-fA-F]{40}$/.test(p.l1Eip7702Delegate)
+          ? getAddress(p.l1Eip7702Delegate)
+          : null,
+      l1BalanceWei: typeof p.l1BalanceWei === 'string' ? p.l1BalanceWei : null,
+      l1BalanceEth: typeof p.l1BalanceEth === 'string' ? p.l1BalanceEth : null,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function saveSubjectWallet(wallet: WalletIdentity): void {
+  if (typeof window === 'undefined') return;
+  try {
+    // Store only public identity & read-only on-chain balance/code metadata (never private keys)
+    const safeCopy = {
+      source: wallet.source,
+      providerName: wallet.providerName,
+      address: wallet.address,
+      chainId: wallet.chainId,
+      uncompressedPublicKey: wallet.uncompressedPublicKey,
+      compressedPublicKey: wallet.compressedPublicKey,
+      l1CodeSizeBytes: wallet.l1CodeSizeBytes,
+      l1AccountKind: wallet.l1AccountKind,
+      l1Eip7702Delegate: wallet.l1Eip7702Delegate,
+      l1BalanceWei: wallet.l1BalanceWei,
+      l1BalanceEth: wallet.l1BalanceEth,
+    };
+    window.localStorage.setItem(SUBJECT_WALLET_STORAGE_KEY, JSON.stringify(safeCopy));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+export function clearSavedSubjectWallet(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.removeItem(SUBJECT_WALLET_STORAGE_KEY);
+  } catch {
+    // ignore
+  }
 }
 
 export function hasBrowserWallet(): boolean {
@@ -112,6 +196,8 @@ export async function inspectWalletL1Code(params: {
   l1CodeSizeBytes: number;
   l1AccountKind: WalletIdentity['l1AccountKind'];
   l1Eip7702Delegate: Address | null;
+  l1BalanceWei: string | null;
+  l1BalanceEth: string | null;
 }> {
   const client = new SmartRpcClient({
     rpcUrl: params.l1RpcUrl,
@@ -119,24 +205,50 @@ export async function inspectWalletL1Code(params: {
     proxyMode: params.proxyMode,
   });
 
-  const codeRes = await client.callRaw<Hex>('eth_getCode', [params.address, 'latest']);
+  const [codeRes, balRes] = await Promise.all([
+    client.callRaw<Hex>('eth_getCode', [params.address, 'latest']),
+    client.callRaw<Hex>('eth_getBalance', [params.address, 'latest']).catch(() => null),
+  ]);
+
+  let l1BalanceWei: string | null = null;
+  let l1BalanceEth: string | null = null;
+  if (balRes?.result && typeof balRes.result === 'string' && balRes.result.startsWith('0x')) {
+    try {
+      const weiBig = BigInt(balRes.result);
+      l1BalanceWei = weiBig.toString();
+      l1BalanceEth = formatEther(weiBig);
+    } catch {
+      // ignore parse failure
+    }
+  }
+
   const raw = (codeRes.result ?? '0x').toLowerCase().replace(/^0x/, '');
   const size = raw.length / 2;
 
   if (size === 0) {
-    return { l1CodeSizeBytes: 0, l1AccountKind: 'EOA_EMPTY', l1Eip7702Delegate: null };
+    return {
+      l1CodeSizeBytes: 0,
+      l1AccountKind: 'EOA_EMPTY',
+      l1Eip7702Delegate: null,
+      l1BalanceWei,
+      l1BalanceEth,
+    };
   }
   if (size === 23 && raw.startsWith('ef0100')) {
     return {
       l1CodeSizeBytes: 23,
       l1AccountKind: 'EIP7702_DELEGATED_EOA',
       l1Eip7702Delegate: getAddress(`0x${raw.slice(6, 46)}`),
+      l1BalanceWei,
+      l1BalanceEth,
     };
   }
   return {
     l1CodeSizeBytes: size,
     l1AccountKind: 'SMART_CONTRACT',
     l1Eip7702Delegate: null,
+    l1BalanceWei,
+    l1BalanceEth,
   };
 }
 
@@ -174,6 +286,8 @@ export async function connectBrowserWalletReadOnly(params: {
     l1CodeSizeBytes: null,
     l1AccountKind: 'UNKNOWN' as const,
     l1Eip7702Delegate: null,
+    l1BalanceWei: null,
+    l1BalanceEth: null,
   }));
 
   return {

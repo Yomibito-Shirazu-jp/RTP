@@ -137,6 +137,16 @@ async function startServer() {
 
   // Server-side managed Alchemy / dRPC RPC forwarder using configured secrets
   app.post('/api/rpc-managed', async (req: Request, res: Response) => {
+    const ctrl = new AbortController();
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      ctrl.abort();
+    }, 25_000);
+    const onClose = () => {
+      if (!res.writableEnded) ctrl.abort();
+    };
+    res.on('close', onClose);
     try {
       const { provider, network, payload } = req.body as {
         provider?: string;
@@ -164,22 +174,44 @@ async function startServer() {
           Accept: 'application/json',
         },
         body: JSON.stringify(payload),
+        signal: ctrl.signal,
       });
 
       const text = await upstream.text();
-      res.status(upstream.status).type('application/json').send(text);
+      if (!res.writableEnded) {
+        res.status(upstream.status).type('application/json').send(text);
+      }
     } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : 'Managed RPC request failed';
-      res.status(502).json({
-        jsonrpc: '2.0',
-        id: null,
-        error: { code: -32603, message },
-      });
+      if (!res.writableEnded) {
+        const message = timedOut
+          ? 'Managed RPC upstream timeout (25s)'
+          : err instanceof Error
+            ? err.message
+            : 'Managed RPC request failed';
+        res.status(timedOut ? 504 : 502).json({
+          jsonrpc: '2.0',
+          id: null,
+          error: { code: -32603, message },
+        });
+      }
+    } finally {
+      clearTimeout(timer);
+      res.off('close', onClose);
     }
   });
 
   // Server-side JSON-RPC forwarder to avoid browser CORS blocks on custom L1/L2 RPC endpoints
   app.post('/api/rpc-proxy', async (req: Request, res: Response) => {
+    const ctrl = new AbortController();
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      ctrl.abort();
+    }, 25_000);
+    const onClose = () => {
+      if (!res.writableEnded) ctrl.abort();
+    };
+    res.on('close', onClose);
     try {
       const { rpcUrl, payload } = req.body as { rpcUrl?: string; payload?: unknown };
       if (!rpcUrl || typeof rpcUrl !== 'string') {
@@ -207,17 +239,29 @@ async function startServer() {
           Accept: 'application/json',
         },
         body: JSON.stringify(payload),
+        signal: ctrl.signal,
       });
 
       const text = await upstream.text();
-      res.status(upstream.status).type('application/json').send(text);
+      if (!res.writableEnded) {
+        res.status(upstream.status).type('application/json').send(text);
+      }
     } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : 'Upstream RPC request failed';
-      res.status(502).json({
-        jsonrpc: '2.0',
-        id: null,
-        error: { code: -32603, message },
-      });
+      if (!res.writableEnded) {
+        const message = timedOut
+          ? 'Upstream RPC timeout (25s)'
+          : err instanceof Error
+            ? err.message
+            : 'Upstream RPC request failed';
+        res.status(timedOut ? 504 : 502).json({
+          jsonrpc: '2.0',
+          id: null,
+          error: { code: -32603, message },
+        });
+      }
+    } finally {
+      clearTimeout(timer);
+      res.off('close', onClose);
     }
   });
 

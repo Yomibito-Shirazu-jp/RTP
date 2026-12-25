@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import type { InspectionResult, ProxyMode } from '../types/bridge';
 import { shortenAddress } from '../lib/chains';
+import { triggerBrowserDownload } from '../lib/fileDownload';
 import { formatJpyCompact, formatJpyFull } from '../lib/currency';
 import {
   inspectArbitraryTokensUnified,
@@ -193,17 +194,11 @@ export function ArbitraryTokenCheckPanel({
       .toLowerCase()
       .replace(/[^a-z0-9]+/g, '-')
       .replace(/^-|-$/g, '');
-    const blob = new Blob([checkResult.unifiedJson], {
-      type: 'application/json;charset=utf-8',
+    triggerBrowserDownload({
+      filename: `unified-selected-${chainSlug || 'l2'}-chain${checkResult.chainId}-block${checkResult.l1Block}.json`,
+      content: checkResult.unifiedJson,
+      mimeType: 'application/json;charset=utf-8',
     });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `unified-selected-${chainSlug || 'l2'}-chain${checkResult.chainId}-block${checkResult.l1Block}.json`;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    URL.revokeObjectURL(url);
   };
 
   return (
